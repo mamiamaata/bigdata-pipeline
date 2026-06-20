@@ -1,0 +1,12 @@
+# Persistent volume data (generated at runtime)
+data/
+
+# Python
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store
+
+# Docker
+*.log

@@ -1,0 +1,165 @@
+# =========================================================================
+# Big Data Pipeline: Kafka (4.2.0) -> Spark (4.0.2) -> Hadoop/HDFS (3.4.3)
+# =========================================================================
+
+services:
+
+  # ---------------------------------------------------------------------
+  # KAFKA (KRaft mode - no ZooKeeper needed since Kafka 4.x)
+  # ---------------------------------------------------------------------
+  kafka:
+    image: apache/kafka:4.2.0
+    container_name: kafka
+    hostname: kafka
+    ports:
+      - "9092:9092"      # client connections from host
+      - "9101:9101"      # JMX (optional, useful for monitoring)
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://kafka:19092,CONTROLLER://kafka:19093,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:19092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:19093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    volumes:
+      - ./data/kafka:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    networks:
+      - bigdata-net
+
+  # Kafka UI - handy for the demo/screenshots in your report
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    depends_on:
+      - kafka
+    ports:
+      - "8085:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:19092
+    networks:
+      - bigdata-net
+
+  # ---------------------------------------------------------------------
+  # HADOOP (HDFS) - NameNode + DataNode, version 3.4.3
+  # ---------------------------------------------------------------------
+  namenode:
+    image: apache/hadoop:3.4.3
+    container_name: namenode
+    hostname: namenode
+    user: "root"
+    entrypoint: ["bash", "/scripts/start-namenode.sh"]
+    environment:
+      - HADOOP_HOME=/opt/hadoop
+    ports:
+      - "9870:9870"   # NameNode Web UI
+      - "9000:9000"   # HDFS RPC
+    volumes:
+      - ./data/hadoop/namenode:/opt/hadoop/data/nameNode
+      - ./hadoop-config:/opt/hadoop/etc/hadoop
+      - ./hadoop-config/scripts:/scripts
+    networks:
+      - bigdata-net
+
+  datanode:
+    image: apache/hadoop:3.4.3
+    container_name: datanode
+    hostname: datanode
+    user: "root"
+    entrypoint: ["bash", "-c", "exec \"$$HADOOP_HOME/bin/hdfs\" datanode"]
+    environment:
+      - HADOOP_HOME=/opt/hadoop
+    depends_on:
+      - namenode
+    ports:
+      - "9864:9864"   # DataNode Web UI
+    volumes:
+      - ./data/hadoop/datanode:/opt/hadoop/data/dataNode
+      - ./hadoop-config:/opt/hadoop/etc/hadoop
+    networks:
+      - bigdata-net
+
+  # ---------------------------------------------------------------------
+  # SPARK - Master + Worker, version 4.0.2
+  # ---------------------------------------------------------------------
+  spark-master:
+    image: apache/spark:4.0.2-scala2.13-java17-python3-ubuntu
+    container_name: spark-master
+    hostname: spark-master
+    user: root
+    entrypoint:
+      - "/opt/spark/bin/spark-class"
+      - "org.apache.spark.deploy.master.Master"
+      - "--host"
+      - "spark-master"
+      - "--port"
+      - "7077"
+      - "--webui-port"
+      - "8080"
+    ports:
+      - "7077:7077"   # Spark master RPC
+      - "8090:8080"   # Spark master Web UI
+    volumes:
+      - ./spark-apps:/opt/spark-apps
+      - ./hadoop-config:/opt/hadoop/etc/hadoop
+    environment:
+      - HADOOP_CONF_DIR=/opt/hadoop/etc/hadoop
+    networks:
+      - bigdata-net
+
+  spark-worker:
+    image: apache/spark:4.0.2-scala2.13-java17-python3-ubuntu
+    container_name: spark-worker
+    hostname: spark-worker
+    user: root
+    depends_on:
+      - spark-master
+    entrypoint:
+      - "/opt/spark/bin/spark-class"
+      - "org.apache.spark.deploy.worker.Worker"
+      - "spark://spark-master:7077"
+      - "--webui-port"
+      - "8081"
+    ports:
+      - "8081:8081"   # Spark worker Web UI
+    volumes:
+      - ./spark-apps:/opt/spark-apps
+      - ./hadoop-config:/opt/hadoop/etc/hadoop
+    environment:
+      - HADOOP_CONF_DIR=/opt/hadoop/etc/hadoop
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=2g
+    networks:
+      - bigdata-net
+
+  # ---------------------------------------------------------------------
+  # PRODUCER - generates fake e-commerce order events into Kafka
+  # ---------------------------------------------------------------------
+  producer:
+    build:
+      context: ./producer
+    container_name: order-producer
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:19092
+      - KAFKA_TOPIC=orders
+      - EVENTS_PER_SECOND=2
+    networks:
+      - bigdata-net
+
+networks:
+  bigdata-net:
+    driver: bridge
